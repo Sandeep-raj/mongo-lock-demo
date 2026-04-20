@@ -1,0 +1,65 @@
+version: "3.8"
+
+services:
+
+  # ── Infrastructure ───────────────────────────────────────────────────────────
+
+  mongodb:
+    image: mongo:7
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.runCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ── Application service — 3 replicas ────────────────────────────────────────
+  # Each replica is both an HTTP server (port 8080) and an asynq worker.
+  # No host port is exposed here; all traffic comes through nginx below.
+  # All replicas share MongoDB (state + distributed lock) and Redis (queue).
+
+  server:
+    build: .
+    environment:
+      MONGO_URI: mongodb://mongodb:27017
+      REDIS_ADDR: redis:6379
+      SERVER_PORT: "8080"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    deploy:
+      replicas: 3
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ── Load balancer — single public entry point ────────────────────────────────
+  # nginx resolves the "server" hostname via Docker DNS (127.0.0.11) on every
+  # request, which round-robins across the 3 replica IPs automatically.
+
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - server
+    restart: unless-stopped
+
+volumes:
+  mongo_data:
